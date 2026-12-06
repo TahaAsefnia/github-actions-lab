@@ -57,12 +57,13 @@ jobs:
         uses: github/codeql-action/init@v3
         with:
           languages: csharp
+          build-mode: none
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
 
       - name: Scan .NET dependencies
-        run: dotnet list package --vulnerable --include-transitive
+        run: dotnet list package --vulnerable --include-transitive --no-restore
 
 
   build-and-push:
@@ -102,19 +103,24 @@ jobs:
           docker buildx build --platform linux/arm64 \
             --tag "$IMAGE:$TAG-arm64" --load .
 
-
       - name: Test container images
         run: |
           docker run -d --rm --name test-app --platform linux/amd64 -p 8080:8080 "$IMAGE:$TAG-amd64"
+          SUCCESS=false
           for i in {1..15}; do
             if curl -s -f http://localhost:8080/health; then
               echo "Container is healthy!"
+              SUCCESS=true
               break
             fi
             echo "Waiting for container... ($i/15)"
             sleep 2
           done
           docker stop test-app || true
+          if [ "$SUCCESS" = false ]; then
+            echo "Error: Container failed to start or health check failed."
+            exit 1
+          fi
 
       - name: Login to GHCR
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
