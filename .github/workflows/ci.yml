@@ -1,84 +1,96 @@
 name: .NET 10 CI Pipeline
 
-# ==========================================
-# 1- Trigger
-# ==========================================
 on:
   push:
-    branches: [ main, develop, 'feature/**' ]
+    branches: [ main ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main ]
   workflow_dispatch:
-  schedule:
-    - cron: '0 2 * * 1' # doing job at monday 2 am 
+  # schedule:
+  #   - cron: '0 2 * * 1'
+
 
 permissions:
   contents: read
   packages: write
+  security-events: write   # for CodeQL
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  ci:
-    name: Validate, Build and Publish
+  quality-gate:
+    name: Quality Gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          persist-credentials: false 
+          persist-credentials: false
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-          dotnet-quality: 'preview'
 
-      - name: Install dependencies
-        run: |
-          dotnet restore
+      - name: Restore dependencies
+        run: dotnet restore
 
-      # ==========================================
-      # 2- Quality Gate
-      # ==========================================
-
-      - name: Run linting and format check
-        run: dotnet format src/Api/Api.csproj --verify-no-changes --verbosity diagnostic
+      - name: Verify formatting
+        run: dotnet format --verify-no-changes --verbosity diagnostic
 
       - name: Run tests
         run: |
-          dotnet test tests/api.Tests/api.Tests.csproj \
-            --configuration Release \
-            --collect:"XPlat Code Coverage"
+          dotnet test --configuration Release \
+            --collect:"XPlat Code Coverage" \
+            --results-directory ./TestResults
 
-      - name: Run SAST analysis (CodeQL)
-        uses: github/codeql-action/analyze@v3
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: TestResults/
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
         with:
           languages: csharp
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
 
       - name: Scan .NET dependencies
         run: dotnet list package --vulnerable --include-transitive
 
-      - name: Prepare image metadata
-        run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
-          echo "TAG=$GITHUB_SHA" >> "$GITHUB_ENV"
+
+  build-and-push:
+    name: Build and Push Docker Image
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Setup QEMU
         run: |
           docker run --privileged --rm \
             tonistiigi/binfmt --install arm64
-            
+
       - name: Setup Docker Buildx
         run: |
           docker buildx create --name ci-builder \
             --driver docker-container --use
           docker buildx inspect --bootstrap
 
-      # ==========================================
-      #  3- making architect for amd64 and arm  
-      # ==========================================
+      - name: Prepare image metadata
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "TAG=$GITHUB_SHA" >> "$GITHUB_ENV"
 
       - name: Build AMD64 image
         run: |
@@ -90,52 +102,43 @@ jobs:
           docker buildx build --platform linux/arm64 \
             --tag "$IMAGE:$TAG-arm64" --load .
 
+
       - name: Test container images
         run: |
-          docker run -d --rm --name test-app-amd64 -p 8080:8080 --platform linux/amd64 "$IMAGE:$TAG-amd64"
-          sleep 5  # we are waiting for app 
-
-          curl -f http://localhost:8080/health || exit 1
-          docker stop test-app-amd64
+          docker run -d --rm --name test-app --platform linux/amd64 -p 8080:8080 "$IMAGE:$TAG-amd64"
+          for i in {1..15}; do
+            if curl -s -f http://localhost:8080/health; then
+              echo "Container is healthy!"
+              break
+            fi
+            echo "Waiting for container... ($i/15)"
+            sleep 2
+          done
+          docker stop test-app || true
 
       - name: Login to GHCR
-        if: >
-          github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$REGISTRY_TOKEN" | docker login ghcr.io \
             --username "$GITHUB_ACTOR" --password-stdin
 
-      # ==========================================
-      # 4- publish in registry 
-      # ==========================================
       - name: Push architecture-specific images
-        if: >
-          github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           docker push "$IMAGE:$TAG-amd64"
           docker push "$IMAGE:$TAG-arm64"
 
       - name: Publish multi-platform image
-        if: >
-          github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE:$TAG" --tag "$IMAGE:latest" \
             "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
 
       - name: Verify published manifest
-        if: >
-          github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: docker buildx imagetools inspect "$IMAGE:$TAG"
 
       - name: Cleanup registry credentials

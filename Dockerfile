@@ -1,5 +1,5 @@
 # building
-FROM mcr.microsoft.com/dotnet/sdk:10.0-apline AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
 WORKDIR /src
 
 # copy project file and restoring our packages
