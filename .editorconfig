@@ -10,3 +10,6 @@ insert_final_newline = true
 
 [*.{cs,vb}]
 dotnet_sort_system_directives_first = true
+
+[*.cs]
+dotnet_style_allow_multiple_blank_lines_experimental = false:warning
