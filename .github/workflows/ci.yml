@@ -116,7 +116,7 @@ jobs:
           docker run -d --rm --name test-app --platform linux/amd64 -p 8080:8080 "$IMAGE:$TAG-amd64"
           SUCCESS=false
           for i in {1..15}; do
-            if wget -q --spider http://localhost:8080/health; then
+            if curl -s -f http://localhost:8080/health; then
               echo "Container is healthy!"
               SUCCESS=true
               break
@@ -124,6 +124,14 @@ jobs:
             echo "Waiting for container... ($i/15)"
             sleep 2
           done
+
+          if [ "$SUCCESS" = false ]; then
+            echo "=========================================="
+            echo "CONTAINER LOGS (Why did it fail?):"
+            docker logs test-app
+            echo "=========================================="
+          fi
+
           docker stop test-app || true
           if [ "$SUCCESS" = false ]; then
             echo "Error: Container failed to start or health check failed."
