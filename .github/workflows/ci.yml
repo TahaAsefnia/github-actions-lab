@@ -103,7 +103,7 @@ jobs:
           docker buildx build --platform linux/arm64 \
             --tag "$IMAGE:$TAG-arm64" --load .
       - name: Scanning docker images for seeing any vulnerabalaties
-        use: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@master
         with:
           image-ref: '${{env.IMAGE}}:${{env.TAG}}-amd64'
           format: table
