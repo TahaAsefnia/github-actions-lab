@@ -14,6 +14,9 @@ RUN dotnet publish "Api.csproj" -c Release -o /app/publish /p:UseAppHost=false
 # running part
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS final
 WORKDIR /app
+
+RUN apk update && apk upgrade --no-cache # updating the packages
+
 COPY --from=build /app/publish .
 
 USER app
